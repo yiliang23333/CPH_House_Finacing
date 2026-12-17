@@ -1,6 +1,6 @@
 # 住有所算 · Copenhagen home finance
 
-**在线应用：** [https://yiliang23333.github.io/CPH_House_Finacing/](https://yiliang23333.github.io/CPH_House_Finacing/)（⚠️ 待部署：GitHub Pages 尚未启用，此链接在首次部署成功前无法访问）
+**在线应用：** [https://yiliang23333.github.io/CPH_House_Finacing/](https://yiliang23333.github.io/CPH_House_Finacing/)（GitHub Pages，由 Actions 自动部署）
 
 **源代码仓库：** [https://github.com/yiliang23333/CPH_House_Finacing](https://github.com/yiliang23333/CPH_House_Finacing)
 
@@ -97,7 +97,7 @@ LTV = 抵押债券现金价值（名义本金 × q / 100）/ 房产估值
 
 单元测试覆盖 16 种额度/产品的支出及收入关系、分段加权、IO、债券折价、融资费用、80% LTV、税效、付款频率、重置压力、期末还清、无效输入、JSON 与公共来源更新边界。端到端测试覆盖 1440px / 320px、五个页面无横向溢出、两种主题、场景导入导出、显式保存与删除、缺失 bidrag、预测标签、数据故障与无第三方财务请求。
 
-`.github/workflows/pages.yml` 在 `main` 推送或手动运行时测试、构建并部署 Pages；固定子路径为 `/CPH_House_Finacing/`。仓库 Settings → Pages 的 Build and deployment Source 应为 **GitHub Actions**。首次部署需仓库写入及 Pages 管理权限。无需创建 PR，亦不更改仓库可见性。
+`.github/workflows/pages.yml` 在 `main` 推送或手动运行时测试、构建并部署 Pages；固定子路径为 `/CPH_House_Finacing/`。仓库 Settings → Pages 的 Source 为 **GitHub Actions**（已配置）。无需创建 PR，亦不更改仓库可见性。
 
 2026-12-17 在 RD 官方计算器以三组匿名案例（房产均 300 万、首付分别 60 / 150 / 225 万 DKK）人工读取固定利率结果，对齐名义本金、票息、税效及原始分段位置后，用付款引擎单独对账。三组首年平均税前月供差约 9–28 DKK，税后差约 7–24 DKK，偏差均小于 0.23%，尚不完全一致。差异可能涉及 RD 的交割日、日历计息及本金千位取整，**未确认所有差异原因**；本工具采用规则等长期间，不把差异掩盖为精确银行报价。80% 案例取整后约 80.012%，本工具完整融资检查仍严格限制 80%，没有擅自扩大授信上限；该案例仅核对付款引擎，非完整贷款可行性通过。
 
