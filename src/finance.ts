@@ -1,4 +1,6 @@
-import { budgetKeys, productNames, products, scenarioSchema, type LoanInput, type Product, type Scenario } from './model'
+import { budgetKeys, productNames, scenarioSchema, type LoanInput, type Product, type Scenario } from './model'
+import { estimateIncome } from './income'
+import { trMsg, type Lang } from './i18n'
 
 export interface Payment {
   month: number
@@ -48,7 +50,8 @@ export function annuity(principal: number, annualRate: number, months: number): 
 export function budget(s: Scenario) {
   const sum = (keys: readonly (keyof Scenario['expenses'])[]) => keys.reduce((a, k) => a + s.expenses[k], 0)
   return {
-    income: (s.salaryPreset === 'seven' ? s.netSeven : s.salaryPreset === 'five' ? s.netFive : s.customNet) + s.additionalNet,
+    income: estimateIncome(s.income).net + s.additionalNet,
+    grossIncome: s.income.gross + s.otherGross,
     housing: s.housingMode === 'total' ? s.housingTotal : sum(budgetKeys.housing),
     living: s.livingMode === 'total' ? s.livingTotal : sum(budgetKeys.living),
     fixed: sum(budgetKeys.fixed),
@@ -178,11 +181,11 @@ export function calculate(input: Scenario, product: Product, amount: number, str
   if (!s.setupFee || !s.registrationFee || !s.transactionFee) warnings.push('部分一次性费用为零：请填真实设立费、登记税费及交易费用，不能视为免费。')
   if (s.paymentsPerYear === 4) warnings.push('季付按季度摊还，展示月均计提值；实际每季度一次扣款。重置月份应与季度起始对齐。')
   if (available - b.living < s.reserve) warnings.push('消费后现金结余低于设置的最低月度储备。')
-  if (!s.grossMonthly) warnings.push('税前家庭收入未填写，无法计算负债比。')
+  if (!b.grossIncome) warnings.push('税前家庭收入未填写，无法计算负债比。')
   return { ok: true, value: {
     product, amount, principal, fees, bondLoss: principal * (1 - q), cashUpfront,
     liquidity: s.liquidSavings - cashUpfront, bankPrincipal, ltv, nominalLtv: principal / s.valuation * 100,
-    debtFactor: s.grossMonthly > 0 ? (principal + bankPrincipal + s.existingDebt + s.unusedCredit) / (s.grossMonthly * 12) : null,
+    debtFactor: b.grossIncome > 0 ? (principal + bankPrincipal + s.existingDebt + s.unusedCredit) / (b.grossIncome * 12) : null,
     baseBidrag: rates.base, ioBidrag: rates.io, schedule, bankSchedule, first: schedule[0],
     annual, annualBank, available, disposable: available - b.living,
     equity: (annual.principal + annualBank.principal) * 12, warnings,
@@ -200,19 +203,28 @@ export function windowCash(s: Scenario, r: Result, start: number) {
 }
 
 const csv = (s: string | number) => `"${String(s).replaceAll('"', '""')}"`
-export function comparisonCsv(s: Scenario) {
-  const rows: (string | number)[][] = [['产品', '净贷款 DKK', '状态', '抵押本金', '银行贷款', '首年平均抵押税前月供', '首年平均抵押税后月供', '首年平均银行税后月供', '月度现金结余', 'LTV %', '负债比', '一次性现金需求', '利率性质', '利率日期', 'bidrag 日期', '警告']]
-  for (const p of products) for (const amount of s.amounts) {
+export function comparisonCsv(s: Scenario, lang: Lang = 'zh') {
+  const en = lang === 'en'
+  const head = en
+    ? ['Product', 'Net loan DKK', 'Status', 'Mortgage principal', 'Bank loan', 'Year-1 avg mortgage gross / month', 'Year-1 avg mortgage net / month', 'Year-1 avg bank net / month', 'Monthly cash after spending', 'LTV %', 'Debt factor', 'Upfront cash need', 'Rate type', 'Rate date', 'Bidrag date', 'Warnings']
+    : ['产品', '净贷款 DKK', '状态', '抵押本金', '银行贷款', '首年平均抵押税前月供', '首年平均抵押税后月供', '首年平均银行税后月供', '月度现金结余', 'LTV %', '负债比', '一次性现金需求', '利率性质', '利率日期', 'bidrag 日期', '警告']
+  const rows: (string | number)[][] = [head]
+  const status = s.demo ? (en ? 'Anonymous demo' : '匿名演示') : (en ? 'Reference estimate' : '参考估算')
+  const sep = en ? '; ' : '；'
+  for (const p of s.selected) for (const amount of s.amounts) {
     const r = calculate(s, p, amount)
-    rows.push(r.ok ? [productNames[p], amount, s.demo ? '匿名演示' : '参考估算', r.value.principal, r.value.bankPrincipal, r.value.annual.gross,
+    rows.push(r.ok ? [productNames[p], amount, status, r.value.principal, r.value.bankPrincipal, r.value.annual.gross,
       r.value.annual.net, r.value.annualBank.net, r.value.disposable, r.value.ltv, r.value.debtFactor ?? '', r.value.cashUpfront, s.loans[p].kind,
-      s.loans[p].asOf, s.loans[p].bidragAsOf, r.value.warnings.join('；')] : [productNames[p], amount, r.errors.join('；')])
+      s.loans[p].asOf, s.loans[p].bidragAsOf, r.value.warnings.map(w => trMsg(w, lang)).join(sep)] : [productNames[p], amount, r.errors.map(e => trMsg(e, lang)).join(sep)])
   }
   return '\uFEFF' + rows.map(row => row.map(csv).join(',')).join('\r\n')
 }
 
-export function scheduleCsv(r: Result) {
-  return '\uFEFF' + [['月份', '期初本金', '利息', '还本', 'bidrag', '税前', '税收估计抵减', '税后', '剩余本金'],
+export function scheduleCsv(r: Result, lang: Lang = 'zh') {
+  const head = lang === 'en'
+    ? ['Month', 'Opening principal', 'Interest', 'Repayment', 'Bidrag', 'Gross', 'Estimated tax relief', 'Net', 'Remaining principal']
+    : ['月份', '期初本金', '利息', '还本', 'bidrag', '税前', '税收估计抵减', '税后', '剩余本金']
+  return '\uFEFF' + [head,
     ...r.schedule.map(row => [row.month, row.opening, row.interest, row.principal, row.contribution, row.gross, row.tax, row.net, row.balance])]
     .map(row => row.map(csv).join(',')).join('\r\n')
 }

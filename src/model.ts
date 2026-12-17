@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { anonymousIncome, incomeSchema } from './income'
 
 export const products = ['fixed', 'kort', 'f3', 'f5'] as const
 export type Product = typeof products[number]
@@ -46,6 +47,15 @@ export const expenseNames: Record<string, string> = {
   childcare: '托育 / 抚养', insurance: '其他保险', subscriptions: '通信与订阅',
   existingDebtPayment: '已有债务月供', otherFixed: '其他固定开支',
 }
+export const expenseNamesEn: Record<string, string> = {
+  propertyTax: 'Property taxes / Ejendomsskatter', homeInsurance: 'Home insurance', utilities: 'Water & electricity', heating: 'Heating',
+  maintenance: 'Maintenance reserve', association: 'Owners\' association / Ejerforening',
+  groceries: 'Groceries & household', dining: 'Eating out / café', entertainment: 'Entertainment', travel: 'Travel reserve',
+  personal: 'Clothing & personal', otherLiving: 'Other spending',
+  carPayment: 'Car loan / lease payment', carRunning: 'Car insurance, fuel & upkeep', transport: 'Public transport',
+  childcare: 'Childcare / dependants', insurance: 'Other insurance', subscriptions: 'Phone & subscriptions',
+  existingDebtPayment: 'Existing debt payments', otherFixed: 'Other fixed costs',
+}
 const expensesSchema = z.object({
   propertyTax: money, homeInsurance: money, utilities: money, heating: money, maintenance: money, association: money,
   groceries: money, dining: money, entertainment: money, travel: money, personal: money, otherLiving: money,
@@ -53,14 +63,15 @@ const expensesSchema = z.object({
   existingDebtPayment: money, otherFixed: money,
 }).strict()
 export const scenarioSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   demo: z.boolean(),
   name: z.string().trim().min(1).max(80),
-  salaryPreset: z.enum(['seven', 'five', 'custom']),
-  netSeven: money, netFive: money, customNet: money, additionalNet: money, grossMonthly: money,
+  income: incomeSchema,
+  additionalNet: money, otherGross: money,
   existingDebt: money, unusedCredit: money, reserve: money,
   price: money.positive(), valuation: money.positive(), downPayment: money, liquidSavings: money,
   amounts: z.tuple([money.positive(), money.positive(), money.positive(), money.positive()]),
+  selected: z.array(z.enum(products)).min(1, '至少选择一种利息模式').max(4),
   years: z.number().int().min(1).max(30),
   ioYears: z.number().int().min(0).max(10),
   taxRelief: z.number().finite().min(0).max(60),
@@ -80,8 +91,19 @@ export type Scenario = z.infer<typeof scenarioSchema>
 
 export const savedSchema = z.array(scenarioSchema).max(30)
 export const exportSchema = z.object({
-  format: z.literal('cph-house-financing'), version: z.literal(1), scenario: scenarioSchema,
+  format: z.literal('cph-house-financing'), version: z.literal(2), scenario: scenarioSchema,
 }).strict()
+// Version 1 stored ready-made net salary scenarios; carry the chosen net amount into direct mode.
+export function migrateScenario(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || (raw as { version?: unknown }).version !== 1) return raw
+  const { salaryPreset, netSeven, netFive, customNet, grossMonthly, ...rest } = raw as Record<string, unknown>
+  const net = salaryPreset === 'five' ? netFive : salaryPreset === 'seven' ? netSeven : customNet
+  return {
+    ...rest, version: 2, otherGross: 0, selected: [...products],
+    income: { ...anonymousIncome(), mode: 'direct', gross: typeof grossMonthly === 'number' ? grossMonthly : 0, directNet: typeof net === 'number' ? net : 0 },
+  }
+}
+
 export const sourceUrls = {
   rates: 'https://rd.dk/kurser-og-renter',
   forecast: 'https://rd.dk/kurser-og-renter/renteprognose',
@@ -103,21 +125,21 @@ export function createScenario(demo = true): Scenario {
     bidragChecked: false, bidragAsOf: '', bidragSource: '',
   })
   return {
-    version: 1, demo, name: demo ? '匿名演示方案' : '我的购房方案',
-    salaryPreset: 'seven', netSeven: 30000, netFive: 30570, customNet: 30000,
-    additionalNet: 5000, grossMonthly: 65000,
+    version: 2, demo, name: demo ? '匿名演示方案' : '我的购房方案',
+    income: anonymousIncome(), additionalNet: 5000, otherGross: 15000,
     existingDebt: 0, unusedCredit: 0, reserve: 5000,
     price: 3200000, valuation: 3200000, downPayment: 800000, liquidSavings: 1000000,
     amounts: [2000000, 2100000, 2200000, 2300000],
+    selected: [...products],
     years: 30, ioYears: 0, taxRelief: 25.6, taxAlreadyIncluded: false,
     paymentsPerYear: 12, quarterlyExtra: null,
     financeFees: false, setupFee: 0, registrationFee: 0, settlementPct: 0, transactionFee: 0,
     bankMode: 'auto', bankRate: 6, bankYears: 20, bankFee: 0,
-    housingMode: 'total', housingTotal: 3000, livingMode: 'total', livingTotal: 5000,
+    housingMode: 'total', housingTotal: 3000, livingMode: 'detail', livingTotal: 5000,
     expenses: {
       propertyTax: 800, homeInsurance: 300, utilities: 400, heating: 500, maintenance: 700, association: 300,
       groceries: 2400, dining: 900, entertainment: 500, travel: 500, personal: 500, otherLiving: 200,
-      carPayment: 0, carRunning: 0, transport: 500, childcare: 0, insurance: 250,
+      carPayment: 0, carRunning: 1200, transport: 400, childcare: 0, insurance: 250,
       subscriptions: 250, existingDebtPayment: 0, otherFixed: 0,
     },
     loans: { fixed: loan(4, 360), kort: loan(3, 6), f3: loan(3.5, 36), f5: loan(3.75, 60) },

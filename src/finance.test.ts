@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { annuity, average, budget, calculate, comparisonCsv, makeSchedule, weightedRate, windowCash, type Result } from './finance'
 import { createScenario, products, type Product } from './model'
+import { estimateIncome } from './income'
 
 function result(s = createScenario(), p: Product = 'fixed', amount = 2000000, stress = 0): Result {
   const c = calculate(s, p, amount, stress)
@@ -14,16 +15,19 @@ describe('cash flow relationship acceptance', () => {
       for (const amount of base.amounts) {
         const r = result(base, p, amount)
         const housing = structuredClone(base); housing.housingTotal += 1000
-        const living = structuredClone(base); living.livingTotal += 1000
-        const salary = structuredClone(base); salary.salaryPreset = 'five'
+        const living = structuredClone(base); living.expenses.dining += 1000
+        const salary = structuredClone(base); salary.income.sharePct = 3
         expect(result(housing, p, amount).disposable - r.disposable).toBeCloseTo(-1000, 7)
         expect(result(living, p, amount).disposable - r.disposable).toBeCloseTo(-1000, 7)
-        expect(result(salary, p, amount).disposable - r.disposable).toBeCloseTo(570, 7)
+        const delta = estimateIncome(salary.income).net - estimateIncome(base.income).net
+        expect(delta).toBeGreaterThan(0)
+        expect(result(salary, p, amount).disposable - r.disposable).toBeCloseTo(delta, 7)
       }
     })
   }
   it('uses only one total/detail mode and keeps fixed expenses out of consumption', () => {
     const s = createScenario()
+    s.livingMode = 'total'
     s.expenses.groceries = 9000
     expect(budget(s).living).toBe(5000)
     s.livingMode = 'detail'
@@ -36,9 +40,9 @@ describe('cash flow relationship acceptance', () => {
     const before = result(s)
     s.existingDebt = 100000; s.unusedCredit = 50000
     const after = result(s)
-    expect(after.debtFactor! - before.debtFactor!).toBeCloseTo(150000 / (s.grossMonthly * 12), 10)
+    expect(after.debtFactor! - before.debtFactor!).toBeCloseTo(150000 / ((s.income.gross + s.otherGross) * 12), 10)
     expect(after.disposable).toBe(before.disposable)
-    s.grossMonthly = 0
+    s.income.gross = 0; s.otherGross = 0
     expect(result(s).debtFactor).toBeNull()
   })
   it('does not count missing bank financing as a completed purchase', () => {
