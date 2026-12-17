@@ -86,7 +86,7 @@ describe('payslip parsing', () => {
     expect(patch.sharePct).toBe(15)
     expect(warnings.length).toBeGreaterThanOrEqual(2)
     for (const w of warnings) { expect(w.zh).toMatch(cjk); expect(w.en).not.toMatch(cjk) }
-    expect(toIncomePatch({}).warnings[0].en).toContain('Gross salary')
+    expect(toIncomePatch({}).warnings[0].en).toContain('Gross monthly salary')
   })
   it('derives the withholding rate from A-skat when the rate is not printed', () => {
     const { patch } = toIncomePatch({ gross: 40000, share: 0, pension: 0, atp: 0, am: 3200, deduction: 4800, aTax: 12800 })

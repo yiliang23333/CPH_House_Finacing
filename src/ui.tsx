@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useId, useState, type ReactNode }
 import { useLang, type Lang, type Txt } from './i18n'
 
 export const money = (n: number) => Number.isFinite(n) ? new Intl.NumberFormat('da-DK', { maximumFractionDigits: 0 }).format(Math.round(n)) : '—'
+export const money2 = (n: number) => Number.isFinite(n) ? new Intl.NumberFormat('da-DK', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.round(n * 100) / 100) : '—'
 export const pct = (n: number) => Number.isFinite(n) ? new Intl.NumberFormat('da-DK', { maximumFractionDigits: 3 }).format(n) + '%' : '—'
 export const stamp = (s: string | null, lang: Lang) => s
   ? new Date(s).toLocaleString(lang === 'en' ? 'en-GB' : 'zh-CN', { timeZone: 'Europe/Copenhagen', hour12: false })
@@ -33,26 +34,32 @@ export function Icon({ name = 'home' }: { name?: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.home}</svg>
 }
 
-export function Field({ label, value, onChange, min = 0, max = 1e9, step = 'any', unit = 'kr.', hint, onClear }: {
+export function Field({ label, value, onChange, min = 0, max = 1e9, step = 'any', unit = 'kr.', hint, onClear, name }: {
   label: string; value: number | null; onChange: (n: number) => void;
-  min?: number; max?: number; step?: string; unit?: string; hint?: string; onClear?: () => void
+  min?: number; max?: number; step?: string; unit?: string; hint?: string; onClear?: () => void; name?: string
 }) {
   const id = useId()
   const { t } = useLang()
   const markInvalid = useContext(invalidContext)
   const [draft, setDraft] = useState(value === null ? '' : String(value))
   const [bad, setBad] = useState(false)
-  useEffect(() => { setDraft(value === null ? '' : String(value)); setBad(false); markInvalid(id, false) }, [value, id, markInvalid])
+  // Values loaded from files, OCR or older versions are checked too, not only typed values.
+  useEffect(() => {
+    const out = value !== null && (!Number.isFinite(value) || value < min || value > max)
+    setDraft(value === null ? '' : String(value)); setBad(out); markInvalid(id, out)
+  }, [value, id, markInvalid, min, max])
   useEffect(() => () => markInvalid(id, false), [id, markInvalid])
   return <div className="field">
     <label htmlFor={id}>{label}</label>
     <div className={`input-shell ${bad ? 'invalid' : ''}`}>
-      <input id={id} type="number" inputMode="decimal" min={min} max={max} step={step} value={draft}
+      <input id={id} type="number" inputMode="decimal" min={min} max={max} step={step} value={draft} data-field={name}
         aria-invalid={bad} aria-describedby={hint || bad ? `${id}-hint` : undefined}
         onChange={e => {
           const text = e.target.value
           setDraft(text)
-          const invalid = text === '' ? !onClear : !e.target.validity.valid || !Number.isFinite(Number(text))
+          // A Danish comma ("1234,56") makes the browser report an empty value with badInput; never treat it as "cleared".
+          const malformed = e.target.validity.badInput
+          const invalid = malformed || (text === '' ? !onClear : !e.target.validity.valid || !Number.isFinite(Number(text)))
           setBad(invalid)
           markInvalid(id, invalid)
           if (!invalid) {
@@ -62,7 +69,7 @@ export function Field({ label, value, onChange, min = 0, max = 1e9, step = 'any'
         }} />
       {unit && <span>{unit}</span>}
     </div>
-    {(hint || bad) && <small id={`${id}-hint`} className={bad ? 'negative' : ''}>{bad ? t(`请输入 ${min}–${max} 范围内的有效数字`, `Enter a valid number between ${min} and ${max}`) : hint}</small>}
+    {(hint || bad) && <small id={`${id}-hint`} className={bad ? 'negative' : ''}>{bad ? t(`请输入 ${min}–${max} 范围内的有效数字（小数用点，如 1234.56）`, `Enter a valid number between ${min} and ${max} (use a dot for decimals, e.g. 1234.56)`) : hint}</small>}
   </div>
 }
 

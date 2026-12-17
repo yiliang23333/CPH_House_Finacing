@@ -20,4 +20,11 @@ for (const f of ['tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.j
 }
 cpSync(join(core, 'LICENSE'), join(out, 'LICENSE-tesseract.js-core.txt'))
 cpSync(join(pkg('@tesseract.js-data/dan'), '4.0.0_best_int', 'dan.traineddata.gz'), join(out, 'lang', 'dan.traineddata.gz'))
-console.log('Local OCR assets copied to public/ocr')
+const pdfOut = join(root, 'public', 'pdfjs')
+rmSync(pdfOut, { recursive: true, force: true })
+mkdirSync(pdfOut, { recursive: true })
+const pdf = pkg('pdfjs-dist')
+cpSync(join(pdf, 'build', 'pdf.worker.min.mjs'), join(pdfOut, 'pdf.worker.min.mjs'))
+for (const dir of ['cmaps', 'standard_fonts', 'wasm']) cpSync(join(pdf, dir), join(pdfOut, dir), { recursive: true })
+cpSync(join(pdf, 'LICENSE'), join(pdfOut, 'LICENSE-pdfjs.txt'))
+console.log('Local OCR and PDF assets copied to public/ocr and public/pdfjs')

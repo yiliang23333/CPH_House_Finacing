@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { anonymousIncome, incomeSchema } from './income'
+import { registerMsg } from './i18n'
+import { anonymousIncome, incomeProblems, incomeSchema } from './income'
 
 export const products = ['fixed', 'kort', 'f3', 'f5'] as const
 export type Product = typeof products[number]
@@ -62,7 +63,7 @@ const expensesSchema = z.object({
   carPayment: money, carRunning: money, transport: money, childcare: money, insurance: money, subscriptions: money,
   existingDebtPayment: money, otherFixed: money,
 }).strict()
-export const scenarioSchema = z.object({
+export const scenarioShape = z.object({
   version: z.literal(2),
   demo: z.boolean(),
   name: z.string().trim().min(1).max(80),
@@ -87,11 +88,15 @@ export const scenarioSchema = z.object({
   expenses: expensesSchema,
   loans: z.object({ fixed: rateSchema, kort: rateSchema, f3: rateSchema, f5: rateSchema }).strict(),
 }).strict().refine(s => s.ioYears < s.years, { message: '先息后本年限必须小于总年限', path: ['ioYears'] })
-export type Scenario = z.infer<typeof scenarioSchema>
+export type Scenario = z.infer<typeof scenarioShape>
+/** Full validation used before calculating, auto-saving or exporting. Loading only needs `scenarioShape`. */
+export const scenarioSchema = scenarioShape.superRefine((s, ctx) => {
+  for (const p of incomeProblems(s.income)) ctx.addIssue({ code: 'custom', path: ['income', p.field ?? 'gross'], message: registerMsg(p.text) })
+})
 
-export const savedSchema = z.array(scenarioSchema).max(30)
+export const savedSchema = z.array(scenarioShape).max(30)
 export const exportSchema = z.object({
-  format: z.literal('cph-house-financing'), version: z.literal(2), scenario: scenarioSchema,
+  format: z.literal('cph-house-financing'), version: z.literal(2), scenario: scenarioShape,
 }).strict()
 // Version 1 stored ready-made net salary scenarios; carry the chosen net amount into direct mode.
 export function migrateScenario(raw: unknown): unknown {

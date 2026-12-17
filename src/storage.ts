@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { exportSchema, migrateScenario, savedSchema, scenarioSchema, type Scenario } from './model'
+import { exportSchema, migrateScenario, savedSchema, scenarioShape, type Scenario } from './model'
 import { incomeSchema, type IncomeInput } from './income'
 
 export const keys = { auto: 'cph-finance:auto:v1', saved: 'cph-finance:saved:v1', salary: 'cph-finance:salary-presets:v1' }
@@ -14,7 +14,7 @@ export function parseImport(text: string): Scenario {
 }
 export function readAuto(): Scenario | null {
   const text = localStorage.getItem(keys.auto)
-  return text === null ? null : scenarioSchema.parse(migrateScenario(JSON.parse(text)))
+  return text === null ? null : scenarioShape.parse(migrateScenario(JSON.parse(text)))
 }
 export function readSaved(): Scenario[] {
   const text = localStorage.getItem(keys.saved)

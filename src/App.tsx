@@ -5,6 +5,7 @@ import { LangContext, readLang, storeLang, trMsg, type Lang } from './i18n'
 import { applyMarket, emptyMarket, marketSchema, type Market } from './market'
 import { budgetKeys, createScenario, expenseNames, expenseNamesEn, productNames, products, scenarioSchema, type LoanInput, type Product, type Scenario } from './model'
 import { EconomyStep } from './EconomyStep'
+import { incomeProblems } from './income'
 import { LoanDetail, LoanEditor, Sources } from './panels'
 import { download, keys, parseImport, readAuto, readSaved } from './storage'
 import { Check, Field, Icon, invalidContext, kindNames, money, pct, SectionTitle, Select, SourceLink } from './ui'
@@ -25,6 +26,7 @@ const verdictText: Record<Verdict, [string, string, string, string]> = {
   unavailable: ['暂无法分析', 'Not available', '缺少有效输入或已核验的费用，无法给出数字。', 'Inputs are invalid or costs are unverified, so no figures are shown.'],
 }
 const levelMark: Record<Level, string> = { good: '✓', info: 'i', warn: '!', risk: '×' }
+const economyKeys = new Set(['income', 'expenses', 'livingTotal', 'livingMode', 'additionalNet', 'otherGross', 'liquidSavings', 'existingDebt', 'unusedCredit', 'reserve', 'taxAlreadyIncluded'])
 
 function App() {
   const [lang, setLang] = useState<Lang>(readLang)
@@ -78,13 +80,33 @@ function App() {
   const updateLoan = (p: Product, patch: Partial<LoanInput>) => setS(prev => ({ ...prev, loans: { ...prev.loans, [p]: { ...prev.loans[p], ...patch } } }))
   const b = useMemo(() => budget(s), [s])
   const validation = scenarioSchema.safeParse(s)
-  const invalid = Object.values(invalids).some(Boolean) || !validation.success
+  const fieldErrors = Object.values(invalids).filter(Boolean).length
+  const invalid = fieldErrors > 0 || !validation.success
+  const problems = useMemo(() => {
+    const list: { key: string; text: string; field?: string; tab: Tab }[] = incomeProblems(s.income).map(p => ({ key: `income.${p.field}.${p.text.en}`, text: lang === 'en' ? p.text.en : p.text.zh, field: p.field && `income.${p.field}`, tab: 'economy' }))
+    if (!validation.success) for (const issue of validation.error.issues) {
+      if (issue.path[0] === 'income' && issue.code === 'custom') continue
+      const path = issue.path.map(String).join('.')
+      list.push({ key: `${path}.${issue.code}.${issue.message}`, text: `${path || t('方案', 'Plan')}: ${trMsg(issue.message, lang)}`, field: path, tab: economyKeys.has(String(issue.path[0])) ? 'economy' : 'purchase' })
+    }
+    return list
+  }, [s.income, validation, lang, t])
   const comparisons = useMemo(() => Object.fromEntries(products.map(p => [p, s.amounts.map(amount => calculate(s, p, amount))])) as Record<Product, Calculation[]>, [s])
   const product = s.selected.includes(selection.product) ? selection.product : s.selected[0] ?? 'fixed'
   const chosen = comparisons[product][selection.index]
   const r = !invalid && chosen.ok ? chosen.value : null
   const analysis = useMemo(() => invalid ? null : analyse(s, product, selection.index), [s, product, selection.index, invalid])
   const go = (next: Tab) => { setTab(next); requestAnimationFrame(() => { window.scrollTo({ top: 0 }); pageHeading.current?.focus() }) }
+  // Jump to the step holding the problem and focus the exact input, so the user corrects it explicitly.
+  const fix = (next: Tab, field?: string) => {
+    if (field?.startsWith('income.') && field !== 'income.directNet' && s.income.mode === 'direct') setS(prev => ({ ...prev, income: { ...prev.income, mode: 'estimate' } }))
+    if (field && /^income\.ref/.test(field) && !s.income.calibrate) setS(prev => ({ ...prev, income: { ...prev.income, calibrate: true } }))
+    setTab(next)
+    window.setTimeout(() => {
+      const el = (field && document.querySelector<HTMLInputElement>(`[data-field="${field}"]`)) || document.querySelector<HTMLInputElement>('main input[aria-invalid="true"]')
+      if (el) { el.scrollIntoView({ block: 'center' }); el.focus() } else pageHeading.current?.focus()
+    }, 60)
+  }
   const switchLang = () => { const next = lang === 'en' ? 'zh' : 'en'; setLang(next); storeLang(next) }
   const replaceScenario = (next: Scenario) => { setS(structuredClone(next)); setInvalids({}); setNotice(t('已载入方案。所有金额仅在此浏览器处理。', 'Plan loaded. All amounts stay in this browser.')) }
   const canExport = () => {
@@ -152,7 +174,10 @@ function App() {
         </div>
         <div className="source-strip"><span className={`status-dot ${market.status === 'ok' ? 'green' : ''}`} /><span>{t('数据状态：', 'Data status: ')}{market.status === 'ok' ? t('来源已获取 · 请核对报价时点', 'Source fetched · check quote time') : market.status === 'failed' ? t('获取失败 · 手动核验', 'Fetch failed · verify manually') : market.status === 'review-required' ? t('版本变更 · 待人工复核', 'Version changed · review required') : t('手动核验 · 无实时行情', 'Manual verification · no live rates')}</span><button onClick={() => go('sources')}>{t('来源与更新说明 ↗', 'Sources and updates ↗')}</button></div>
         {notice && <div role="status" className="notice"><span>{notice}</span><button onClick={() => setNotice('')} aria-label={t('关闭提示', 'Dismiss')}>×</button></div>}
-        {invalid && <div role="alert" className="alert">{t('输入无效，已暂停显示及导出精确结果。', 'Invalid input: exact results and exports are paused. ')}{!validation.success && validation.error.issues.map(i => trMsg(i.message, lang)).join(lang === 'en' ? '; ' : '；')}</div>}
+        {invalid && <div role="alert" className="alert problem-list" data-testid="problem-list"><strong>{t('输入无效，已暂停显示及导出精确结果。请逐项修正：', 'Invalid input: exact results and exports are paused. Fix each item:')}</strong><ul>
+          {problems.map(p => <li key={p.key}><span>{p.text}</span> <button className="text-button" onClick={() => fix(p.tab, p.field)}>{t('去修正', 'Fix')} ›</button></li>)}
+          {fieldErrors > 0 && <li><span>{t(`当前页有 ${fieldErrors} 个输入框内容无效（标红）。`, `${fieldErrors} input(s) on this page are invalid (marked red).`)}</span> <button className="text-button" onClick={() => fix(steps.includes(tab as typeof steps[number]) ? tab : 'economy')}>{t('去修正', 'Fix')} ›</button></li>}
+        </ul></div>}
 
         {tab === 'economy' && <EconomyStep s={s} setS={setS} notify={setNotice} />}
 

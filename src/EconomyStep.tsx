@@ -1,75 +1,111 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { budget } from './finance'
-import { estimateIncome, netAtShare, type IncomeInput } from './income'
+import { estimateIncome, incomeProblems, netAtShare, type IncomeBasis, type IncomeInput } from './income'
 import { trMsg, useLang, type Txt } from './i18n'
 import { budgetKeys, expenseNames, expenseNamesEn, type Scenario } from './model'
-import { parsePayslip, payslipFields, payslipLabels, toIncomePatch, type PayslipField } from './payslip'
+import { parsePayslipRows, payslipFields, payslipLabels, rowsFromBoxes, toIncomePatch, type PayslipField } from './payslip'
 import { readSalaryPresets, writeSalaryPresets, type SalaryPreset } from './storage'
-import { Check, Field, Icon, money, SectionTitle } from './ui'
+import { Check, Field, Icon, money, money2, SectionTitle } from './ui'
 
-type Draft = Record<PayslipField, { value: number | null; line: string; use: boolean }>
-const emptyDraft = (): Draft => Object.fromEntries(payslipFields.map(f => [f, { value: null, line: '', use: false }])) as Draft
+interface DraftItem { value: number | null; line: string; use: boolean; alternatives: number[]; negative: boolean; fromTotals: boolean }
+type Draft = Record<PayslipField, DraftItem>
+const blank: DraftItem = { value: null, line: '', use: false, alternatives: [], negative: false, fromTotals: false }
+const emptyDraft = (use = false): Draft => Object.fromEntries(payslipFields.map(f => [f, { ...blank, use }])) as Draft
 const shareSteps = [0, 3, 5, 7, 10, 15]
+const basisText: Record<IncomeBasis, Txt> = {
+  direct: { zh: '直接输入', en: 'Entered directly' },
+  actual: { zh: '实际 · 工资单', en: 'Actual · payslip' },
+  anchored: { zh: '估算 · 基于工资单', en: 'Estimate · payslip-based' },
+  model: { zh: '估算 · 模型', en: 'Estimate · model' },
+}
+interface Summary { kind: 'image' | 'pdf'; textPages: number; ocrPages: number; confidence: number | null; truncated: boolean }
 
 function PayslipPanel({ onApply, notify }: { onApply: (patch: Partial<IncomeInput>, warnings: Txt[]) => void; notify: (m: string) => void }) {
-  const { t, tx, lang } = useLang()
+  const { t, tx } = useLang()
   const [status, setStatus] = useState<'idle' | 'reading' | 'review' | 'error'>('idle')
   const [progress, setProgress] = useState(0)
-  const [confidence, setConfidence] = useState<number | null>(null)
-  const [draft, setDraft] = useState<Draft>(emptyDraft)
+  const [stage, setStage] = useState<Txt>({ zh: '', en: '' })
+  const [summary, setSummary] = useState<Summary | null>(null)
+  const [draft, setDraft] = useState<Draft>(() => emptyDraft())
   const [preview, setPreview] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState<Txt | null>(null)
+  const [problems, setProblems] = useState<Txt[]>([])
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
-  const discard = () => { setDraft(emptyDraft()); setStatus('idle'); setConfidence(null); setPreview(''); setError('') }
-  const manual = () => { discard(); setDraft(Object.fromEntries(payslipFields.map(f => [f, { value: null, line: '', use: true }])) as Draft); setStatus('review') }
+  const discard = () => { setDraft(emptyDraft()); setStatus('idle'); setSummary(null); setPreview(''); setError(null); setProblems([]) }
+  const manual = () => { discard(); setDraft(emptyDraft(true)); setStatus('review') }
   const read = async (file: File) => {
-    setError(''); setConfidence(null); setProgress(0); setStatus('reading')
-    setPreview(URL.createObjectURL(file))
+    discard(); setProgress(0); setStatus('reading')
     try {
-      const { recognizeLocally } = await import('./ocr')
-      const out = await recognizeLocally(file, p => setProgress(p))
-      const found = parsePayslip(out.text)
+      const reader = await import('./ocr')
+      const kind = reader.checkFile(file)
+      if (kind === 'image') setPreview(URL.createObjectURL(file))
+      const onProgress = (p: number, s: Txt) => { setProgress(p); setStage(s) }
+      const result = kind === 'pdf' ? await reader.readPdf(file, onProgress) : await reader.readImage(file, onProgress)
+      const rows = result.pages.flatMap(p => rowsFromBoxes(p.boxes))
+      if (!rows.length) throw new reader.ImportError({ zh: '文件中没有可识别的文字。', en: 'No readable text was found in the file.' })
+      const found = parsePayslipRows(rows)
       const next = emptyDraft()
-      for (const f of payslipFields) if (found[f]) next[f] = { value: found[f]!.value, line: found[f]!.line, use: true }
-      setDraft(next); setConfidence(out.confidence); setStatus('review')
+      for (const f of payslipFields) {
+        const x = found[f]
+        if (!x) continue
+        // A negative gross or net pay is never adopted automatically.
+        const suspicious = (x.negative && (f === 'gross' || f === 'net')) || x.fromTotals
+        next[f] = { value: x.value, line: x.line, use: !suspicious, alternatives: x.alternatives, negative: x.negative, fromTotals: x.fromTotals }
+      }
+      setDraft(next)
+      setSummary({ kind, textPages: result.textPages, ocrPages: result.ocrPages, confidence: result.confidence, truncated: result.truncated })
+      setStatus('review')
     } catch (e) {
-      setError(trMsg(e instanceof Error ? e.message : '', lang) || t('本机识别失败。', 'Local recognition failed.'))
-      setStatus('error')
+      const text = e && typeof e === 'object' && 'text' in e ? (e as { text: Txt }).text : { zh: '本机识别失败。', en: 'Local recognition failed.' }
+      setError(text); setStatus('error')
     }
   }
   const recognised = payslipFields.filter(f => draft[f].line).length
+  const unreliable = summary?.confidence != null && summary.confidence < 70
+  const hintFor = (f: PayslipField) => {
+    const d = draft[f]
+    if (!d.line) return undefined
+    const parts = [t(`识别自：“${d.line}”`, `Read from: “${d.line}”`)]
+    if (d.alternatives.length) parts.push(t(`其他候选：${d.alternatives.map(money2).join(' / ')}，请确认`, `Other candidates: ${d.alternatives.map(money2).join(' / ')} — please confirm`))
+    if (d.negative && (f === 'gross' || f === 'net')) parts.push(t('识别为负数，未自动采用', 'Read as negative; not used automatically'))
+    if (d.fromTotals) parts.push(t('来自累计/年度部分，未自动采用', 'From a year-to-date section; not used automatically'))
+    return parts.join(' · ')
+  }
   return <section className="panel payslip-panel" aria-labelledby="payslip-title">
-    <div className="section-title"><div><span className="overline">PAYSLIP · LOCAL ONLY</span><h2 id="payslip-title">{t('上传工资单图片，生成预设', 'Upload a payslip image to create a preset')}</h2></div></div>
-    <p className="privacy-note"><Icon name="shield" />{t('图片只在你的浏览器中用随本站打包的 OCR 模型识别，不上传服务器、不使用第三方服务，也不会被保存；只有你确认的数字会填入表单。', 'The image is read only in your browser with an OCR model bundled with this site. It is not uploaded, sent to third parties or stored; only the numbers you confirm are used.')}</p>
+    <div className="section-title"><div><span className="overline">PAYSLIP · LOCAL ONLY</span><h2 id="payslip-title">{t('上传工资单（PDF 或图片），生成预设', 'Upload a payslip (PDF or image) to create a preset')}</h2></div></div>
+    <p className="privacy-note"><Icon name="shield" />{t('文件只在你的浏览器中处理：PDF 先提取文字，扫描页和图片用随本站打包的 OCR 模型识别；不上传服务器、不使用第三方服务，也不会被保存。只有你确认的数字会填入表单。', 'Files are processed only in your browser: PDF text is extracted first, and scanned pages or images are read with an OCR model bundled with this site. Nothing is uploaded, sent to third parties or stored; only the numbers you confirm are used.')}</p>
     <div className="actions">
-      <button className="button" onClick={() => input.current?.click()} disabled={status === 'reading'}><Icon name="upload" />{t('选择工资单图片', 'Choose payslip image')}</button>
+      <button className="button" onClick={() => input.current?.click()} disabled={status === 'reading'}><Icon name="upload" />{t('选择工资单 PDF 或图片', 'Choose payslip PDF or image')}</button>
       <button className="button secondary" onClick={manual} disabled={status === 'reading'}>{t('跳过识别，手动填写', 'Skip OCR, enter manually')}</button>
       {status !== 'idle' && status !== 'reading' && <button className="button secondary" onClick={discard}>{t('丢弃识别结果', 'Discard result')}</button>}
     </div>
-    <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label={t('工资单图片', 'Payslip image')} data-testid="payslip-input" onChange={e => {
+    <input ref={input} type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp" hidden aria-label={t('工资单文件', 'Payslip file')} data-testid="payslip-input" onChange={e => {
       const file = e.target.files?.[0]; e.target.value = ''
       if (file) void read(file)
     }} />
-    {status === 'reading' && <div className="ocr-progress" role="status"><span>{t('本机识别中…', 'Reading locally…')} {Math.round(progress * 100)}%</span><progress max={1} value={progress} aria-label={t('识别进度', 'Recognition progress')} /></div>}
-    {status === 'error' && <div role="alert" className="alert">{error} {t('请改用手动填写。', 'Please enter the values manually.')}</div>}
+    {status === 'reading' && <div className="ocr-progress" role="status"><span>{tx(stage) || t('本机读取中…', 'Reading locally…')} {Math.round(progress * 100)}%</span><progress max={1} value={progress} aria-label={t('识别进度', 'Recognition progress')} /></div>}
+    {status === 'error' && error && <div role="alert" className="alert">{tx(error)} {t('图片导入和手动填写仍可使用。', 'Image import and manual entry remain available.')}</div>}
     {status === 'review' && <div className="ocr-review">
       {preview && <img className="payslip-preview" src={preview} alt={t('所选工资单预览（仅本机）', 'Selected payslip preview (local only)')} />}
       <div className="ocr-table">
-        <p className={confidence !== null && confidence < 70 ? 'alert' : 'small-note'} role="status">{confidence === null
-          ? t('手动模式：填写工资单上的数字，未知项可留空。', 'Manual mode: type the numbers from your payslip; leave unknown items empty.')
-          : t(`识别到 ${recognised} 项，置信度约 ${Math.round(confidence)}%。${confidence < 70 ? '识别不可靠，' : ''}请逐项核对或修改后再应用。`, `${recognised} items found, confidence about ${Math.round(confidence)}%. ${confidence < 70 ? 'Recognition is unreliable — ' : ''}Check or edit each value before applying.`)}</p>
+        <p className={unreliable ? 'alert' : 'small-note'} role="status" data-testid="read-summary">{!summary
+          ? t('手动模式：填写工资单“本期”列的数字（不要用累计/年度列），未知项可留空。', 'Manual mode: enter the numbers from the current-period column (not year-to-date); leave unknown items empty.')
+          : t(`识别到 ${recognised} 项${summary.kind === 'pdf' ? `；PDF 文本页 ${summary.textPages}、本机 OCR 扫描页 ${summary.ocrPages}` : ''}${summary.confidence !== null ? `；OCR 置信度约 ${Math.round(summary.confidence)}%` : ''}。${unreliable ? '识别不可靠，' : ''}${summary.truncated ? '只读取了前 10 页。' : ''}请逐项核对“本期”数字后再应用。`,
+            `${recognised} items found${summary.kind === 'pdf' ? `; PDF text pages ${summary.textPages}, locally OCR-read scanned pages ${summary.ocrPages}` : ''}${summary.confidence !== null ? `; OCR confidence about ${Math.round(summary.confidence)}%` : ''}. ${unreliable ? 'Recognition is unreliable. ' : ''}${summary.truncated ? 'Only the first 10 pages were read. ' : ''}Check each current-period value before applying.`)}</p>
         {payslipFields.map(f => <div key={f} className="ocr-row">
           <Check checked={draft[f].use} onChange={v => setDraft(d => ({ ...d, [f]: { ...d[f], use: v } }))}>{t('使用', 'Use')}</Check>
           <Field label={tx(payslipLabels[f])} value={draft[f].value} unit={f === 'taxRate' ? '%' : 'kr.'} max={f === 'taxRate' ? 70 : 1e9}
-            hint={draft[f].line ? t(`识别自：“${draft[f].line}”`, `Read from: “${draft[f].line}”`) : undefined}
+            hint={hintFor(f)} name={`payslip.${f}`}
             onChange={v => setDraft(d => ({ ...d, [f]: { ...d[f], value: v, use: true } }))} onClear={() => setDraft(d => ({ ...d, [f]: { ...d[f], value: null, use: false } }))} />
         </div>)}
+        {problems.length > 0 && <div role="alert" className="alert"><ul className="warnings">{problems.map(p => <li key={p.en}>{tx(p)}</li>)}</ul></div>}
         <div className="actions"><button className="button" onClick={() => {
           const values: Partial<Record<PayslipField, number>> = {}
           for (const f of payslipFields) if (draft[f].use && draft[f].value !== null) values[f] = draft[f].value!
           if (!Object.keys(values).length) { notify(t('没有选中的数字。', 'No values selected.')); return }
-          const { patch, warnings } = toIncomePatch(values)
+          const { patch, warnings, ok } = toIncomePatch(values)
+          if (!ok) { setProblems(warnings); return }
           onApply(patch, warnings); discard()
         }}>{t('确认并应用到税后收入估算', 'Confirm and apply to the net income estimate')}</button></div>
       </div>
@@ -93,46 +129,48 @@ export function EconomyStep({ s, setS, notify }: { s: Scenario; setS: (fn: (prev
     catch { notify(t('保存失败：浏览器存储不可用。', 'Saving failed: browser storage is unavailable.')) }
   }
   return <div className="form-page">
-    <PayslipPanel notify={notify} onApply={(patch, warnings) => { setIncome(patch); setHints(warnings); notify(t('已应用你确认的工资单数字；原图未保存。', 'Applied the values you confirmed; the image was not stored.')) }} />
+    <PayslipPanel notify={notify} onApply={(patch, warnings) => { setIncome(patch); setHints(warnings); notify(t('已应用你确认的工资单数字；原文件未保存。', 'Applied the values you confirmed; the file was not stored.')) }} />
     {hints.length > 0 && <div className="alert soft" role="status"><ul className="warnings">{hints.map(h => <li key={h.en}>{tx(h)}</li>)}</ul></div>}
 
-    <section className="panel"><SectionTitle overline="INCOME" title={t('税后月收入', 'Net monthly income')}><span className="pill" data-testid="net-income">{money(est.net)} kr.</span></SectionTitle>
+    <section className="panel"><SectionTitle overline="INCOME" title={t('税后月收入', 'Net monthly income')}><span className="pill" data-testid="net-income">{est.issues.some(x => x.level === 'error') ? '—' : money2(est.net)} kr.</span><span className={`pill basis-${est.basis}`} data-testid="income-basis">{tx(basisText[est.basis])}</span></SectionTitle>
+      {est.issues.length > 0 && <div role={est.issues.some(x => x.level === 'error') ? 'alert' : 'status'} className={est.issues.some(x => x.level === 'error') ? 'alert' : 'alert soft'}><ul className="warnings">{est.issues.map(x => <li key={x.text.en}>{tx(x.text)}</li>)}</ul></div>}
       <div className="segmented" role="group" aria-label={t('收入输入方式', 'Income input mode')}><button aria-pressed={i.mode === 'estimate'} onClick={() => setIncome({ mode: 'estimate' })}>{t('由税前工资估算', 'Estimate from gross')}</button><button aria-pressed={i.mode === 'direct'} onClick={() => setIncome({ mode: 'direct' })}>{t('直接输入税后', 'Enter net directly')}</button></div>
-      {i.mode === 'direct' ? <Field label={t('税后月收入', 'Net monthly income')} value={i.directNet} onChange={v => setIncome({ directNet: v })} /> : <>
+      {i.mode === 'direct' ? <Field label={t('税后月收入', 'Net monthly income')} value={i.directNet} name="income.directNet" onChange={v => setIncome({ directNet: v })} /> : <>
         <div className="form-grid">
-          <Field label={t('税前月工资', 'Gross monthly salary')} value={i.gross} onChange={v => setIncome({ gross: v })} />
+          <Field label={t('税前月工资', 'Gross monthly salary')} value={i.gross} name="income.gross" onChange={v => setIncome({ gross: v })} />
           <div className="field share-field">
             <label htmlFor="share-range">{t('购股计划比例（0–15%）', 'Share plan (0–15%)')} <b data-testid="share-value">{i.sharePct}%</b></label>
-            <input id="share-range" type="range" min={0} max={15} step={0.5} value={i.sharePct} onChange={e => setIncome({ sharePct: Number(e.target.value) })} aria-valuetext={`${i.sharePct}%`} />
+            <input id="share-range" type="range" min={0} max={15} step={0.5} value={Math.min(15, i.sharePct)} onChange={e => setIncome({ sharePct: Number(e.target.value) })} aria-valuetext={`${i.sharePct}%`} />
             <div className="range-scale" aria-hidden="true"><span>0%</span><span>5%</span><span>10%</span><span>15%</span></div>
           </div>
-          <Field label={t('购股比例（精确输入）', 'Share plan (exact)')} value={i.sharePct} max={15} unit="%" onChange={v => setIncome({ sharePct: v })} />
-          <Field label={t('员工养老金比例', 'Employee pension')} value={i.pensionPct} max={30} unit="%" onChange={v => setIncome({ pensionPct: v })} />
-          <Field label={t('ATP 员工部分 / 月', 'ATP employee share / month')} value={i.atp} onChange={v => setIncome({ atp: v })} />
-          <Field label={t('应税福利 / 月', 'Taxable benefits / month')} value={i.benefits} onChange={v => setIncome({ benefits: v })} hint={t('如免费电话、网络等', 'e.g. free phone or internet')} />
-          <Field label={t('AM-bidrag 比例', 'AM-bidrag rate')} value={i.amRate} max={20} unit="%" onChange={v => setIncome({ amRate: v })} />
-          <Field label={t('扣税比例 / Trækprocent', 'Withholding rate / Trækprocent')} value={i.taxRate} max={70} unit="%" onChange={v => setIncome({ taxRate: v })} hint={t('见税卡（skattekort）', 'See your tax card (skattekort)')} />
-          <Field label={t('月度扣除额 / Fradrag', 'Monthly deduction / Fradrag')} value={i.deduction} onChange={v => setIncome({ deduction: v })} />
-          <Field label={t('其他税后扣款 / 月', 'Other after-tax deductions / month')} value={i.afterTaxDeductions} onChange={v => setIncome({ afterTaxDeductions: v })} />
+          <Field label={t('购股比例（精确输入）', 'Share plan (exact)')} value={i.sharePct} name="income.sharePct" max={15} unit="%" onChange={v => setIncome({ sharePct: v })} />
+          <Field label={t('员工养老金比例', 'Employee pension')} value={i.pensionPct} name="income.pensionPct" max={30} unit="%" onChange={v => setIncome({ pensionPct: v })} />
+          <Field label={t('ATP 员工部分 / 月', 'ATP employee share / month')} value={i.atp} name="income.atp" onChange={v => setIncome({ atp: v })} />
+          <Field label={t('应税福利 / 月', 'Taxable benefits / month')} value={i.benefits} name="income.benefits" onChange={v => setIncome({ benefits: v })} hint={t('如免费电话、网络等', 'e.g. free phone or internet')} />
+          <Field label={t('AM-bidrag 比例', 'AM-bidrag rate')} value={i.amRate} name="income.amRate" max={20} unit="%" onChange={v => setIncome({ amRate: v })} />
+          <Field label={t('扣税比例 / Trækprocent', 'Withholding rate / Trækprocent')} value={i.taxRate} name="income.taxRate" max={70} unit="%" onChange={v => setIncome({ taxRate: v })} hint={t('见税卡（skattekort）', 'See your tax card (skattekort)')} />
+          <Field label={t('月度扣除额 / Fradrag', 'Monthly deduction / Fradrag')} value={i.deduction} name="income.deduction" onChange={v => setIncome({ deduction: v })} />
+          <Field label={t('其他税后扣款 / 月', 'Other after-tax deductions / month')} value={i.afterTaxDeductions} name="income.afterTaxDeductions" onChange={v => setIncome({ afterTaxDeductions: v })} />
         </div>
         <div className="table-scroll" tabIndex={0} role="region" aria-label={t('税后收入计算过程', 'Net income calculation')}><table className="breakdown calc-table"><thead><tr><th>{t('计算过程', 'Calculation')}</th><th>kr. / {t('月', 'mo')}</th></tr></thead><tbody>
-          {est.steps.map((step, k) => <tr key={k} className={k === est.steps.length - 1 ? 'total-row' : ''}><th>{tx(step.label)}{step.note && <small>{tx(step.note)}</small>}</th><td>{step.amount < 0 ? '−' : ''}{money(Math.abs(step.amount))}</td></tr>)}
+          {est.steps.map((step, k) => <tr key={k} className={k === est.steps.length - 1 ? 'total-row' : ''}><th>{tx(step.label)}{step.note && <small>{tx(step.note)}</small>}</th><td>{step.amount < 0 ? '−' : ''}{money2(Math.abs(step.amount))}</td></tr>)}
         </tbody></table></div>
         <div className="table-scroll" tabIndex={0} role="region" aria-label={t('不同购股比例的税后收入', 'Net income by share-plan rate')}><table className="breakdown share-table"><thead><tr><th>{t('购股比例', 'Share plan')}</th>{shareSteps.map(p => <th key={p}>{p}%</th>)}</tr></thead><tbody>
-          <tr><th>{t('税后月收入', 'Net / month')}</th>{shareSteps.map(p => <td key={p}>{money(netAtShare(i, p))}</td>)}</tr>
-          <tr><th>{t('与当前相比', 'vs. current')}</th>{shareSteps.map(p => { const d = netAtShare(i, p) - est.net; return <td key={p}>{d > 0 ? '+' : ''}{money(d)}</td> })}</tr>
+          <tr><th>{t('税后月收入', 'Net / month')}</th>{shareSteps.map(p => <td key={p}>{money2(netAtShare(i, p))}</td>)}</tr>
+          <tr><th>{t('与当前相比', 'vs. current')}</th>{shareSteps.map(p => { const d = netAtShare(i, p) - est.net; return <td key={p}>{d > 0 ? '+' : ''}{money2(d)}</td> })}</tr>
         </tbody></table></div>
         <Check checked={i.calibrate} onChange={v => setIncome({ calibrate: v })}>{t('用一张真实工资单校准（模型与实发之间的固定差额）', 'Calibrate with one real payslip (fixed gap between model and net pay)')}</Check>
         {i.calibrate && <div className="form-grid">
-          <Field label={t('参考工资单：税前工资', 'Reference payslip: gross')} value={i.refGross} onChange={v => setIncome({ refGross: v })} />
-          <Field label={t('参考工资单：购股比例', 'Reference payslip: share plan')} value={i.refSharePct} max={100} unit="%" onChange={v => setIncome({ refSharePct: v })} />
-          <Field label={t('参考工资单：实发金额', 'Reference payslip: net pay')} value={i.refNet} onChange={v => setIncome({ refNet: v })} />
+          <Field label={t('参考工资单：税前工资', 'Reference payslip: gross')} value={i.refGross} name="income.refGross" onChange={v => setIncome({ refGross: v })} />
+          <Field label={t('参考工资单：购股比例', 'Reference payslip: share plan')} value={i.refSharePct} name="income.refSharePct" max={100} unit="%" onChange={v => setIncome({ refSharePct: v })} />
+          <Field label={t('参考工资单：实发金额', 'Reference payslip: net pay')} value={i.refNet} name="income.refNet" onChange={v => setIncome({ refNet: v })} />
         </div>}
         <p className="small-note">{t('这是参数化估算，不是工资系统或税务结论：未含加班、奖金、假期补贴、个人特殊扣除等。请以税卡和工资单为准，可随时改用“直接输入税后”。', 'This is a parameterised estimate, not payroll or tax advice: overtime, bonuses, holiday supplements and special deductions are not included. Your tax card and payslip prevail; switch to “Enter net directly” at any time.')}</p>
       </>}
       <div className="preset-row">
         <label className="text-field">{t('工资预设名称', 'Salary preset name')}<input value={presetName} maxLength={60} placeholder={t('例如：当前工资单', 'e.g. current payslip')} onChange={e => setPresetName(e.target.value)} /></label>
         <button className="button secondary" onClick={() => {
+          if (incomeProblems(i).length) { notify(t('收入数据有错误，请先更正再保存预设。', 'Income data has errors; correct them before saving a preset.')); return }
           const name = presetName.trim() || t('工资预设', 'Salary preset')
           if (presets.length >= 20 && !presets.some(p => p.name === name)) { notify(trMsg('最多保存 20 个工资预设，请先删除旧预设', lang)); return }
           persist([...presets.filter(p => p.name !== name), { name, income: structuredClone(i) }], t('工资预设已保存在本机（仅数字，不含图片）。', 'Salary preset saved on this device (numbers only, no image).'))

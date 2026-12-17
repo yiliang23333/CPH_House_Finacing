@@ -71,9 +71,14 @@ const patterns: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^存在 (\d+) kr\. 未融资购房缺口.*$/, m => `There is an unfinanced gap of ${m[1]} kr.: enable the bank loan, raise the down payment or adjust the net loan.`],
   [/^LTV ([\d.]+)% 超过自住房 80% 上限.*$/, m => `LTV ${m[1]}% exceeds the 80% owner-occupied limit; reduce the net loan or raise the down payment. Financed fees also use the limit.`],
 ]
+// Messages built at runtime from bilingual Txt values (e.g. income validation) register their English text here.
+const runtime = new Map<string, string>()
+export function registerMsg(text: Txt): string { runtime.set(text.zh, text.en); return text.zh }
 export function trMsg(message: string, lang: Lang): string {
   if (lang === 'zh') return message
   if (exact[message]) return exact[message]
+  const known = runtime.get(message)
+  if (known) return known
   for (const [re, fn] of patterns) { const m = message.match(re); if (m) return fn(m) }
   return message
 }

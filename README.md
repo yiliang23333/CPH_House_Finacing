@@ -8,7 +8,7 @@
 
 **语言 / Language：** 界面完整支持中文与英文。默认中文，右上角“EN / 中文”按钮一键切换，选择保存在本机浏览器（`cph-finance:lang:v1`，只存语言，不含财务数据）。所有步骤、工资单识别、校正字段、贷款配置、分析结论、错误与空状态、图表说明、按钮及 CSV 表头均随语言切换。
 
-> **English:** A privacy-first web app for Danish home purchase loans and household cash flow. Step 1 – household finances (local-only payslip OCR, gross salary, 0–15% share plan → estimated net income, itemised spending); step 2 – price, down payment, loan amounts and interest models (fixed, FlexKort, F3, F5); step 3 – analysis with payments, after-tax cash flow, LTV, upfront cash, reserve and rate stress tests. Chinese by default; switch with the “EN” button in the top bar. Reference figures only — not a credit decision, loan offer or tax advice.
+> **English:** A privacy-first web app for Danish home purchase loans and household cash flow. Step 1 – household finances (local-only payslip import from PDF or image: PDF text first, bundled OCR for scans; current-period column only; confirmed net pay used to the ?re, gross salary, 0–15% share plan → estimated net income, itemised spending); step 2 – price, down payment, loan amounts and interest models (fixed, FlexKort, F3, F5); step 3 – analysis with payments, after-tax cash flow, LTV, upfront cash, reserve and rate stress tests. Chinese by default; switch with the “EN” button in the top bar. Reference figures only — not a credit decision, loan offer or tax advice.
 
 ## 本地运行
 
@@ -43,12 +43,19 @@ npm run test:e2e
 - 方案显式本机保存、可选自动保存（默认关闭）、JSON 导入/导出（版本 2；旧版本 1 自动升级为“直接输入税后”）、对比及逐月计划 CSV 导出；提供基础、保守与压力演示模板。
 - 深浅模式、可访问表单、手机布局；宽表格仅在自身容器滚动。
 
-### 工资单识别（仅本机）
+### 工资单识别（仅本机，PDF 或图片）
 
-- 选择 PNG / JPEG / WebP 工资单图片后，由随本站打包的 [tesseract.js](https://github.com/naptha/tesseract.js)（Apache-2.0）与丹麦语模型在浏览器 Web Worker 中识别；**图片不上传、不调用第三方 OCR 或 CDN**，模型文件位于本站 `ocr/` 目录，仅在上传时加载（约 13 MB）。
+- **PDF**：由随本站打包的 [pdf.js](https://github.com/mozilla/pdf.js)（Apache-2.0，位于本站 `pdfjs/`）在浏览器中先提取文字层；某页没有可用文字（扫描件）时，才把该页渲染成图片并用本机 OCR 识别。支持多页（最多读取前 10 页），加密/需密码、损坏或无法读取的文件会给出中英文提示，可改用截图或手动填写。
+- **图片**：PNG / JPEG / WebP 由随本站打包的 [tesseract.js](https://github.com/naptha/tesseract.js)（Apache-2.0）与丹麦语模型在浏览器 Web Worker 中识别；**文件不上传、不调用第三方 OCR 或 CDN**，模型文件位于本站 `ocr/` 目录，仅在需要时加载（约 13 MB）。
+- **列与符号**：按单词坐标重建表格行，识别“Beløb / 本期”与“Akkumuleret / Hidtil / År til dato”等累计列，只取本期列；累计/年度区段内的数字不会自动采用。支持丹麦与国际金额格式、前后负号、括号负数，忽略日期、期间、年份和账号/员工号。实发金额识别 Til udbetaling、Udbetaling til NemKonto、Nettoløn、Overført 等写法；识别为负数的税前或实发不会被自动勾选。存在多个候选时会列出供核对。
 - 识别出的税前工资、购股扣款、养老金、ATP、AM-bidrag、A-skat、扣税比例、扣除额、实发金额逐项显示来源行，必须由用户勾选、核对或修改后才应用；置信度低时明确提示。识别失败或不可靠时可“跳过识别，手动填写”。
-- 原图不保存；“保存为本机工资预设”只保存数字参数到 `localStorage`。图片和识别文字不写入仓库、构建产物、日志或遥测。
-- `npm run dev` / `npm run build` 前会自动运行 `scripts/copy-ocr-assets.mjs`，把 worker、WASM 核心和语言模型从 `node_modules` 复制到 `public/ocr/`（已在 `.gitignore`）。
+- **应用规则**：购股与养老金比例按扣款精确换算（未识别购股扣款时按 0%，并提示）；扣税比例只接受 0–70%，由 A-skat 反推时有上下限，不合理的反推值不会写入；实发必须为正且不高于税前+福利，否则不作参照。确认的实发作为当前基准，**在工资单本身的税前与购股比例下精确到 øre**（显示“实际 · 工资单”）；改动工资或购股比例后，按该参照的固定差额重新估算（显示“估算 · 基于工资单”）。参照与模型相差超过税前 10% 时视为数字矛盾（常见于读到累计列），会阻止计算并提示核对，不会把错误负数带入预算。
+- 原文件不保存；“保存为本机工资预设”只保存数字参数到 `localStorage`，收入数据有错误时不能保存预设。文件和识别文字不写入仓库、构建产物、日志或遥测。
+- `npm run dev` / `npm run build` 前会自动运行 `scripts/copy-ocr-assets.mjs`，把 OCR worker、WASM 核心和语言模型复制到 `public/ocr/`，把 pdf.js worker、cmaps、标准字体与 wasm 复制到 `public/pdfjs/`（均在 `.gitignore`）。
+
+### 旧版本方案的修复
+
+旧版本在缺少扣税比例时由 A-skat 反推，未设上限，可能写入超过 70% 的扣税比例（分析页显示“Too big: expected number to be <=70”）。现在这类方案仍可载入/导入，但第 3 步会逐项列出本地化错误（例如“扣税比例为 300%，超出 0–70%”），点“去修正”直接跳到并聚焦对应输入；更正前暂停精确结果、保存与导出，不会静默截断或丢弃方案。“直接输入税后”模式不受估算参数影响，切回估算时会重新校验。
 
 ### 税后收入估算
 
@@ -123,7 +130,7 @@ LTV = 抵押债券现金价值（名义本金 × q / 100）/ 房产估值
 
 ## 验证与部署
 
-单元测试覆盖 16 种额度/产品的支出及收入关系、分段加权、IO、债券折价、融资费用、80% LTV、税效、付款频率、重置压力、期末还清、无效输入、JSON（含版本 1 升级）与公共来源更新边界；税后收入公式、0–15% 购股单调性与边际影响、工资单校准、丹麦数字格式与工资单文本解析、分析结论与提示，以及所有引擎/校验/存储消息均有英文翻译。端到端测试覆盖 1440px / 320px：三步向导前进返回、购股滑块、利息模式选择、分析页、所有页面无横向溢出、两种主题；英文模式下全部页面不残留中文、刷新后保持、可切回中文；手动工资单回退与仅含数字的工资预设；合成匿名工资单图片的本机 OCR（只请求同源 `ocr/` 资源）；场景导入导出、显式保存与删除、缺失 bidrag、预测标签、数据故障与无第三方财务请求。
+单元测试覆盖 16 种额度/产品的支出及收入关系、分段加权、IO、债券折价、融资费用、80% LTV、税效、付款频率、重置压力、期末还清、无效输入、JSON（含版本 1 升级）与公共来源更新边界；税后收入公式、0–15% 购股单调性与边际影响、工资单校准、丹麦数字格式与工资单文本解析、分析结论与提示，以及所有引擎/校验/存储消息均有英文翻译。端到端测试覆盖 1440px / 320px：三步向导前进返回、购股滑块、利息模式选择、分析页、所有页面无横向溢出、两种主题；英文模式下全部页面不残留中文、刷新后保持、可切回中文；手动工资单回退与仅含数字的工资预设；合成匿名工资单图片的本机 OCR（只请求同源 `ocr/` 资源）；场景导入导出、显式保存与删除、缺失 bidrag、预测标签、数据故障与无第三方财务请求。工资单回归（匿名合成数据）：本期/累计列（纯文本与坐标）、前后负号与括号、日期与账号、负数实发不采用、未识别购股按 0%、扣税比例反推上限、精确到 øre 的实发参照、矛盾参照报错；文字型 PDF（不加载 OCR）、扫描型 PDF（本机 OCR）、损坏 PDF 中英提示；被非法扣税比例污染的旧方案可导入，第 3 步逐项提示、“去修正”聚焦字段、直接输入模式不受阻、更正后可分析与导出，英文模式无中文残留。
 
 `.github/workflows/pages.yml` 在 `main` 推送或手动运行时测试、构建并部署 Pages；固定子路径为 `/CPH_House_Finacing/`。仓库 Settings → Pages 的 Source 为 **GitHub Actions**（已配置）。无需创建 PR，亦不更改仓库可见性。
 

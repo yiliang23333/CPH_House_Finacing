@@ -15,6 +15,8 @@ private/
 *-scenario.json
 *-budget.csv
 public/ocr/
+public/pdfjs/
+payslip*.pdf
 *.payslip.*
 payslip*.png
 payslip*.jpg
