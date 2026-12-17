@@ -166,6 +166,9 @@ export function parsePayslipRows(rows: Row[]): PayslipResult {
         pick = inSeg.find(n => n.percent || (!n.money && n.value > 0 && n.value < 70)) ?? inSeg.find(n => n.value > 0 && n.value < 70)
         if (pick && !(pick.value > 0 && pick.value < 70)) pick = undefined
       } else {
+        // An A-skat row often prints the withholding rate in its rate column ("A-skat 38% -11.459,49").
+        const rate = hit.rule.field === 'aTax' ? inSeg.find(n => n.percent && n.value > 0 && n.value < 70) : undefined
+        if (rate) candidates.push({ field: 'taxRate', value: rate.value, negative: false, rank: 1, line: text.slice(0, 140), fromTotals: totalsSection, order })
         const money = inSeg.filter(n => !n.percent && n.money)
         const pool = money.length ? money : inSeg.filter(n => !n.percent && n.value >= 10)
         if (!pool.length) continue

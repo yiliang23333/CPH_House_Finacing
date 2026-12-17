@@ -28,8 +28,14 @@ describe('payslip column and sign handling', () => {
     expect(r.share?.value).toBe(2000)
     expect(r.am?.value).toBeCloseTo(2904.08, 2)
     expect(r.aTax?.value).toBeCloseTo(11459.49, 2)
+    expect(r.taxRate?.value).toBe(38)
     expect(r.net?.value).toBe(21937.43)
     expect(r.net?.negative).toBe(false)
+  })
+  it('reads the withholding rate from a Trækprocent row, prefers it over the A-skat rate column and ignores AM-bidrag 8%', () => {
+    expect(parsePayslip(['Månedsløn 40.000,00', 'AM-bidrag 8% -2.904,08', 'Trækprocent 37 %'].join('\n')).taxRate?.value).toBe(37)
+    expect(parsePayslip(['Månedsløn 40.000,00', 'A-skat 38% -11.459,49', 'Trækprocent 37,5 %'].join('\n')).taxRate?.value).toBe(37.5)
+    expect(parsePayslip(['Månedsløn 40.000,00', 'AM-bidrag 8% -2.904,08', 'A-skat -11.459,49'].join('\n')).taxRate).toBeUndefined()
   })
   it('uses x positions of the amount column when words come with boxes', () => {
     const words: Box[] = []
