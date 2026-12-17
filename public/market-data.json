@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "status": "manual-only",
+  "message": "未配置经授权且可公开再分发的数据源。请在官方页面核验并手动输入；未执行银行页面抓取。",
+  "lastAttempt": "2026-12-17T11:37:31.596Z",
+  "lastSuccess": null,
+  "data": null
+}
