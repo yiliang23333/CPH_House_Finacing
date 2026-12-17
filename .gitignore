@@ -16,4 +16,7 @@ private/
 *-budget.csv
 public/ocr/
 *.payslip.*
-payslip*
+payslip*.png
+payslip*.jpg
+payslip*.jpeg
+payslip*.webp
