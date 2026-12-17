@@ -1,5 +1,9 @@
 # 住有所算 · Copenhagen home finance
 
+**在线应用：** [https://yiliang23333.github.io/CPH_House_Finacing/](https://yiliang23333.github.io/CPH_House_Finacing/)（⚠️ 待部署：GitHub Pages 尚未启用，此链接在首次部署成功前无法访问）
+
+**源代码仓库：** [https://github.com/yiliang23333/CPH_House_Finacing](https://github.com/yiliang23333/CPH_House_Finacing)
+
 中文丹麦购房贷款与家庭现金流 Web App。React、TypeScript、Vite；纯静态，可部署 GitHub Pages。**不预测银行批准，不是贷款报价或税务建议。**
 
 ## 本地运行
